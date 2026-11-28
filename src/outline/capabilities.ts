@@ -25,6 +25,14 @@ export const WRITE_TOOL_ANNOTATIONS = {
   openWorldHint: true,
 } as const;
 
+/** The gateway's delete of an unpublished draft (src/outline/deletes.ts). It goes to Outline's trash. */
+export const DELETE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
+  openWorldHint: true,
+} as const;
+
 export const OUTLINE_CAPABILITIES: OutlineCapability[] = [
   {
     id: 'outline_search_capabilities',
@@ -318,6 +326,26 @@ export const GATEWAY_CAPABILITIES: OutlineCapability[] = [
     identifierFormats: ['parentCommentId (optional, for replies)'],
     safetyNotes: ['Colleagues who can read the document see the comment.'],
     keywords: ['comment', 'kommentér', 'svar', 'feedback'],
+  },
+  {
+    id: 'outline_archive_published_document',
+    title: 'Archive Outline document',
+    description: 'Archive a published document. It leaves the collection and search, keeps its history, and can be restored in Outline.',
+    risk: 'write',
+    examples: [{ id: 'document-id' }],
+    identifierFormats: ['Document id or url slug'],
+    safetyNotes: ['Archiving can be undone in Outline; nothing is deleted.'],
+    keywords: ['archive', 'arkivér', 'skjul', 'gammel'],
+  },
+  {
+    id: 'outline_delete_draft',
+    title: 'Delete Outline draft',
+    description: 'Delete a draft that was never published, has no comments, no child documents and no other editor. It goes to the trash.',
+    risk: 'write',
+    examples: [{ id: 'document-id' }],
+    identifierFormats: ['Document id or url slug'],
+    safetyNotes: ['Only an unpublished draft; a published document is archived instead. Comments are never deleted.'],
+    keywords: ['delete', 'slet', 'kladde', 'draft', 'udkast'],
   },
 ];
 

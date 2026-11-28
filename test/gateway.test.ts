@@ -91,6 +91,8 @@ function answer(method: string): unknown {
     case 'documents.create':
     case 'documents.update':
       return { data: DOC, policies: [{ id: 'd1', abilities: { delete: true } }] };
+    case 'documents.archive':
+      return { data: { ...DOC, archivedAt: '2026-11-29T10:00:00.000Z' } };
     case 'collections.list':
       return { data: [{ id: 'c1', name: 'HR', description: 'Personale', url: '/collection/hr', sharing: true }], pagination: {} };
     case 'collections.info':
@@ -114,6 +116,38 @@ function answer(method: string): unknown {
     default:
       return { data: {} };
   }
+}
+
+/** A published document that can be archived: archivedAt and deletedAt given as null. */
+const PUBLISHED = { ...DOC, archivedAt: null, deletedAt: null };
+/** A draft without history: never published, one editor. */
+const DRAFT = { ...DOC, id: 'd2', urlId: 'xyz789', publishedAt: null, archivedAt: null, deletedAt: null, collaboratorIds: ['u1'] };
+
+/**
+ * An Outline for archiving and deleting: documents.info answers `doc` until a documents.delete or documents.archive
+ * is sent, then `after` (a document, or a status for an error); the lists answer `children` and `comments`.
+ */
+function docOutline(doc: unknown, opts: { children?: unknown; comments?: unknown; after?: unknown } = {}) {
+  let changed = false;
+  return vi.fn<typeof fetch>(async url => {
+    const method = new URL(String(url)).pathname.replace(/^\/api\//, '');
+    if (method === 'documents.delete') {
+      changed = true;
+      return jsonResponse({ success: true });
+    }
+    if (method === 'documents.archive') {
+      changed = true;
+      return jsonResponse({ data: { ...(doc as object), archivedAt: '2026-11-29T10:00:00.000Z' } });
+    }
+    if (method === 'documents.info') {
+      if (!changed) return jsonResponse({ data: doc });
+      const after = 'after' in opts ? opts.after : { ...(doc as object), deletedAt: '2026-11-29T10:00:00.000Z' };
+      return typeof after === 'number' ? jsonResponse({ ok: false }, after) : jsonResponse({ data: after });
+    }
+    if (method === 'documents.list') return jsonResponse({ data: opts.children ?? [], pagination: {} });
+    if (method === 'comments.list') return jsonResponse({ data: opts.comments ?? [], pagination: {} });
+    return jsonResponse(answer(method));
+  });
 }
 
 /** An Outline that answers every request as the API documents it. */
@@ -151,12 +185,14 @@ const MINIMAL_INPUT: Record<string, GatewayJsonObject> = {
   create_document: { collectionId: 'c1', title: 'Ny vejledning', text: '# Indhold' },
   update_document: { id: 'd1', text: 'Tilføjet afsnit' },
   create_comment: { documentId: 'd1', text: 'Ser godt ud' },
+  archive_published_document: { id: 'd1' },
+  delete_draft: { id: 'd2' },
 };
 
 /** Further inputs that reach every declared request. */
 const MORE_INPUTS: Array<[string, GatewayJsonObject]> = [['get_collection', { id: 'c1', includeStructure: true }]];
 
-const WRITES = ['create_document', 'update_document', 'create_comment'];
+const WRITES = ['create_document', 'update_document', 'create_comment', 'archive_published_document', 'delete_draft'];
 
 describe('Outline gateway surface', () => {
   it('uses test keys in Outline’s own shape, and the gateway admits them', () => {
@@ -181,22 +217,28 @@ describe('Outline gateway surface', () => {
       ['create_document', 'write', false, false],
       ['update_document', 'write', false, false],
       ['create_comment', 'write', false, false],
+      ['archive_published_document', 'write', false, false],
+      ['delete_draft', 'destructive', false, false],
     ]);
     expect(Object.keys(MINIMAL_INPUT).sort()).toEqual(outlineToolCatalog.map(tool => tool.name).sort());
     expect(Object.keys(GATEWAY_UPSTREAM).sort()).toEqual(outlineToolCatalog.map(tool => tool.name).sort());
   });
 
-  it('declares no request that deletes, archives, moves, or manages collections, members, shares or keys', () => {
+  it('declares no request that moves, restores or manages collections, members, shares or keys, and archives or deletes only in the two tools for it', () => {
+    const allowed: Record<string, string> = { archive_published_document: '/api/documents.archive', delete_draft: '/api/documents.delete' };
     for (const tool of outlineToolCatalog) {
       expect(tool.name.startsWith('outline_')).toBe(false);
       for (const operation of tool.upstream) {
         expect(operation.method).toBe('POST');
         expect(operation.path).toMatch(/^\/api\/[a-z]+\.[a-z_]+$/i);
+        if (operation.path === allowed[tool.name]) continue;
         expect(operation.path, tool.name).not.toMatch(
           /delete|archive|restore|move|empty_trash|collections\.(create|update)|memberships|add_user|remove_user|users\.|shares|apiKeys|groups|import|export|duplicate|templatize|unpublish|permanent/i,
         );
       }
     }
+    // Comments are history: no tool deletes one.
+    expect(outlineToolCatalog.some(tool => tool.upstream.some(operation => operation.path === '/api/comments.delete'))).toBe(false);
   });
 
   it('has a deeply frozen catalog equal to the tool definitions, with strict input schemas', () => {
@@ -236,6 +278,8 @@ describe('Outline gateway surface', () => {
       create_document: ['collectionId', 'title', 'text', 'parentDocumentId', 'publish'],
       update_document: ['id', 'title', 'text', 'textMode'],
       create_comment: ['documentId', 'text', 'parentCommentId'],
+      archive_published_document: ['id'],
+      delete_draft: ['id'],
     });
     expect(outlineToolCatalog.find(tool => tool.name === 'create_document')!.inputSchema.required).toEqual(['collectionId', 'title']);
   });
@@ -245,7 +289,7 @@ describe('Outline gateway upstream requests', () => {
   it('sends only the requests the catalog declares for each tool, and reaches each of them', async () => {
     const reached = new Set<string>();
     for (const [name, input] of [...Object.entries(MINIMAL_INPUT), ...MORE_INPUTS]) {
-      const fetchImpl = outline();
+      const fetchImpl = name === 'delete_draft' ? docOutline(DRAFT) : name === 'archive_published_document' ? docOutline(PUBLISHED) : outline();
       const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool(name, input);
       expect(result.isError, `${name}: ${result.content[0]?.text}`).toBeUndefined();
       const declared = outlineToolCatalog.find(tool => tool.name === name)!.upstream;
@@ -712,5 +756,76 @@ describe('Outline gateway tenants and call scopes', () => {
     gateway(outline());
     const { redactRegisteredSecrets } = await import('../src/upstream-http.js');
     expect(redactRegisteredSecrets(`x ${TOKEN_A} y`)).toBe(`x ${TOKEN_A} y`);
+  });
+});
+
+describe('Outline gateway archive and delete', () => {
+  const write = (fetchImpl: typeof fetch) => gateway(fetchImpl, { policy: { enableWrites: true } });
+  const methods = (fetchImpl: ReturnType<typeof docOutline>) =>
+    fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname.replace(/^\/api\//, ''));
+
+  it('delete a draft without history to the trash, and say so only when Outline shows it deleted or gone', async () => {
+    const fetchImpl = docOutline(DRAFT);
+    const result = await write(fetchImpl).callTool('delete_draft', { id: 'some-title-xyz789' });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(result.structuredContent).toEqual({ deleted: true, trash: true, id: 'd2' });
+    expect(methods(fetchImpl)).toEqual(['documents.info', 'documents.list', 'comments.list', 'documents.delete', 'documents.info']);
+    const bodies = fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body)) as Record<string, unknown>);
+    expect(bodies[1]).toEqual({ parentDocumentId: 'd2', statusFilter: ['published', 'draft', 'archived'], limit: 1 });
+    expect(bodies[3]).toEqual({ id: 'd2' });
+
+    expect((await write(docOutline(DRAFT, { after: 404 })).callTool('delete_draft', { id: 'd2' })).structuredContent).toMatchObject({ deleted: true });
+    for (const after of [DRAFT, 500]) {
+      expect((await write(docOutline(DRAFT, { after })).callTool('delete_draft', { id: 'd2' })).structuredContent).toMatchObject({ deleted: 'unknown' });
+    }
+  });
+
+  it('refuse a published, archived or deleted document, more than one editor, children, comments and any field left out, and send no delete', async () => {
+    const { publishedAt: _p, ...noPublished } = DRAFT;
+    const { collaboratorIds: _c, ...noCollaborators } = DRAFT;
+    const { deletedAt: _d, ...noDeleted } = DRAFT;
+    const cases: Array<[unknown, { children?: unknown; comments?: unknown }?]> = [
+      [{ ...DRAFT, publishedAt: '2026-11-01T10:00:00.000Z' }],
+      [noPublished],
+      [{ ...DRAFT, archivedAt: '2026-11-01T10:00:00.000Z' }],
+      [{ ...DRAFT, deletedAt: '2026-11-01T10:00:00.000Z' }],
+      [noDeleted],
+      [{ ...DRAFT, collaboratorIds: ['u1', 'u2'] }],
+      [noCollaborators],
+      [{ ...DRAFT, id: 'other', urlId: 'other' }],
+      [DRAFT, { children: [{ id: 'd3' }] }],
+      [DRAFT, { children: 'x' }],
+      [DRAFT, { comments: [{ id: 'k1' }] }],
+      [DRAFT, { comments: 'x' }],
+    ];
+    for (const [doc, opts] of cases) {
+      const fetchImpl = docOutline(doc, opts);
+      const result = await write(fetchImpl).callTool('delete_draft', { id: 'd2' });
+      expect(result.isError, JSON.stringify([doc, opts])).toBe(true);
+      expect(methods(fetchImpl)).not.toContain('documents.delete');
+    }
+  });
+
+  it('archive a published document, and refuse a draft or one already archived or deleted', async () => {
+    const fetchImpl = docOutline(PUBLISHED);
+    const result = await write(fetchImpl).callTool('archive_published_document', { id: 'd1' });
+    expect(result.isError, result.content[0]?.text).toBeUndefined();
+    expect(result.structuredContent).toMatchObject({ archived: true, document: { id: 'd1', archivedAt: '2026-11-29T10:00:00.000Z' } });
+    expect(methods(fetchImpl)).toEqual(['documents.info', 'documents.archive']);
+
+    const { archivedAt: _a, ...noArchived } = PUBLISHED;
+    for (const doc of [DRAFT, { ...PUBLISHED, archivedAt: '2026-11-01T10:00:00.000Z' }, { ...PUBLISHED, deletedAt: '2026-11-01T10:00:00.000Z' }, noArchived]) {
+      const refused = docOutline(doc);
+      expect((await write(refused).callTool('archive_published_document', { id: 'd1' })).isError, JSON.stringify(doc)).toBe(true);
+      expect(methods(refused)).not.toContain('documents.archive');
+    }
+  });
+
+  it('are off when writes are off, and nothing is sent', async () => {
+    const fetchImpl = docOutline(DRAFT);
+    for (const name of ['delete_draft', 'archive_published_document']) {
+      expect((await gateway(fetchImpl).callTool(name, { id: 'd2' })).isError).toBe(true);
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

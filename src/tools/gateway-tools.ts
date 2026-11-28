@@ -1,6 +1,13 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod/v4';
-import { GATEWAY_CAPABILITIES, READ_TOOL_ANNOTATIONS, searchCapabilities, WRITE_TOOL_ANNOTATIONS } from '../outline/capabilities.js';
+import {
+  DELETE_TOOL_ANNOTATIONS,
+  GATEWAY_CAPABILITIES,
+  READ_TOOL_ANNOTATIONS,
+  searchCapabilities,
+  WRITE_TOOL_ANNOTATIONS,
+} from '../outline/capabilities.js';
+import { archiveDocument, deleteDraft } from '../outline/deletes.js';
 import type { OutlineClient } from '../outline/client.js';
 import {
   collection,
@@ -21,7 +28,9 @@ import { json, run } from './outline.js';
  * The tools of the embedded gateway (src/gateway.ts). They run as the API
  * key's own user under the host's policy. The MCP server's own tools
  * (src/tools/outline.ts) are unchanged; the gateway has narrower tools with
- * their own names, and none that deletes, archives, moves or manages
+ * their own names. It archives a published document and deletes an
+ * unpublished draft without history (src/outline/deletes.ts), and has none
+ * that deletes comments or published documents, moves documents or manages
  * collections or permissions.
  *
  * Every Outline method a tool may call is listed here (GATEWAY_UPSTREAM), and
@@ -40,6 +49,8 @@ export const GATEWAY_UPSTREAM: Readonly<Record<string, readonly string[]>> = {
   create_document: ['documents.create'],
   update_document: ['documents.update'],
   create_comment: ['comments.create'],
+  archive_published_document: ['documents.info', 'documents.archive'],
+  delete_draft: ['documents.info', 'documents.list', 'comments.list', 'documents.delete'],
 };
 
 /** A view of the client that calls only the Outline methods the tool declares. */
@@ -295,5 +306,25 @@ export function registerOutlineGatewayTools(server: McpServer, client: OutlineCl
           ),
         ),
       ),
+  );
+
+  server.registerTool(
+    'outline_archive_published_document',
+    {
+      title: 'Archive Outline document',
+      inputSchema: { id: idSchema.describe('Document id or url slug.') },
+      annotations: WRITE_TOOL_ANNOTATIONS,
+    },
+    async input => audited('archive_published_document', input, async () => archiveDocument(view('archive_published_document'), input)),
+  );
+
+  server.registerTool(
+    'outline_delete_draft',
+    {
+      title: 'Delete Outline draft',
+      inputSchema: { id: idSchema.describe('Document id or url slug.') },
+      annotations: DELETE_TOOL_ANNOTATIONS,
+    },
+    async input => audited('delete_draft', input, async () => deleteDraft(view('delete_draft'), input)),
   );
 }

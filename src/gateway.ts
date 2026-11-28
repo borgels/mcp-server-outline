@@ -263,6 +263,22 @@ const GATEWAY_TOOLS: ReadonlyArray<{
     riskLevel: 'write',
     summary: 'Outline comment added.',
   },
+  {
+    name: 'archive_published_document',
+    title: 'Archive Outline document',
+    description:
+      'Archive a published document: it leaves the collection and search, keeps its history and can be restored in Outline. Reads it first and refuses a draft, a document already archived or deleted, or one where Outline does not say; the answer must show it archived.',
+    riskLevel: 'write',
+    summary: 'Outline document archived.',
+  },
+  {
+    name: 'delete_draft',
+    title: 'Delete Outline draft',
+    description:
+      'Delete a draft that was never published. It goes to Outline\'s trash. Reads it first and refuses a published, archived or deleted document, one with comments or child documents, or one edited by more than one person; a field that is left out also refuses. A published document is archived instead, and comments are never deleted. Reads the document again afterwards: deleted is true only when Outline shows it in the trash or no longer has it, otherwise unknown.',
+    riskLevel: 'destructive',
+    summary: 'Outline draft delete: see the result.',
+  },
 ];
 
 type RegisteredHandler = (input: Record<string, unknown>) => Promise<unknown>;
