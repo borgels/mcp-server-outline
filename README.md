@@ -118,6 +118,8 @@ Outline's API is RPC over HTTP: every request is a `POST` to
 | `create_document` | write | off | `collectionId`, `title`, `text?`, `parentDocumentId?`, `publish?` | `POST /api/documents.create` |
 | `update_document` | write | off | `id`, `title?`, `text?`, `textMode?` | `POST /api/documents.update` |
 | `create_comment` | write | off | `documentId`, `text`, `parentCommentId?` | `POST /api/comments.create` |
+| `archive_published_document` | write | off | `id` | `POST /api/documents.info`, `POST /api/documents.archive` |
+| `delete_draft` | destructive | off | `id` | `POST /api/documents.info`, `POST /api/documents.list`, `POST /api/comments.list`, `POST /api/documents.delete` |
 
 `check_connection` returns the user's id, name and role and the workspace's
 id and name, no email address. `get_document` returns the text as Markdown;
@@ -129,7 +131,14 @@ addresses, avatars and fields Outline adds later are left out.
 `create_document` creates a draft unless `publish` is `true`.
 `update_document` adds `text` to the end of the document unless `textMode` is
 `"replace"`; Outline keeps the earlier version in the document's history.
-There are no tools that delete, archive, restore or move documents, or that
+`archive_published_document` archives a published document (`publishedAt` given, `archivedAt` and `deletedAt` given
+as null); it keeps the document and its history and can be restored in Outline, and the answer must show
+`archivedAt`. `delete_draft` deletes a draft that was never published to Outline's trash (`documents.delete`
+without `permanent`): `publishedAt`, `archivedAt` and `deletedAt` given as null, `collaboratorIds` given with at
+most one editor, no child document of any status and no comment; a field left out refuses. It reads the document
+again afterwards and answers `deleted: true` only when Outline shows `deletedAt` or answers 404, otherwise
+`deleted: 'unknown'`. Comments and published documents are never deleted (a comment is part of a document's
+history; a published document is archived instead). There are no tools that restore or move documents, or that
 create, change or share collections, and no raw API call. Each tool gets a
 client view that refuses any Outline method it does not declare. The MCP
 server's own tools (`outline_delete_document`, `outline_manage_collection`,

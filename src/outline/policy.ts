@@ -73,6 +73,8 @@ export const GATEWAY_WRITE_TOOLS: ReadonlySet<string> = new Set([
   'outline_create_document',
   'outline_update_document',
   'outline_create_comment',
+  'outline_archive_published_document',
+  'outline_delete_draft',
 ]);
 
 /**

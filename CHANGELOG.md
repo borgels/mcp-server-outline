@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0 (2026-11-29)
+
+- Gateway: `archive_published_document` (write) archives a published document
+  that is not archived or deleted; Outline keeps it and its history and can
+  restore it, and the answer must show `archivedAt`.
+- Gateway: `delete_draft` (`riskLevel: 'destructive'`) deletes a draft that
+  was never published, to Outline's trash, after reading that it has at most
+  one editor, no child documents of any status and no comments; a field left
+  out refuses. It reads the document again and answers `deleted: true` only
+  when Outline shows it deleted or gone, otherwise `deleted: 'unknown'`.
+- Comments and published documents get no delete tool: a comment is part of
+  a document's history, and a published document is archived instead.
+
 ## 0.5.1 (2026-11-21)
 
 - Licensor and copyright holder corrected to Borgels Services ApS in `LICENSE`,
