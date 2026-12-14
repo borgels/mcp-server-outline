@@ -194,6 +194,9 @@ function personOrNull(value: unknown): { id: string | null; name: string | null 
   return user ? { id: textOrNull(user.id), name: textOrNull(user.name) } : null;
 }
 
+/** Outline's snippets are a few hundred characters; anything after this many is not read. */
+const MAX_CONTEXT = 10_000;
+
 const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
 
 /**
@@ -202,14 +205,16 @@ const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>',
  */
 export function plainContext(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  // Tags removed until none is left, then any stray angle bracket of the markup: only decoded entities give text ones.
-  let stripped = value;
-  for (let previous = ''; previous !== stripped; ) {
-    previous = stripped;
-    stripped = stripped.replace(/<[^<>]*>/g, '');
+  // One pass over at most MAX_CONTEXT characters: everything inside angle brackets (nested ones too) is left out, and
+  // so is a stray ">". Only decoded entities give text angle brackets.
+  let stripped = '';
+  let depth = 0;
+  for (const char of value.slice(0, MAX_CONTEXT)) {
+    if (char === '<') depth += 1;
+    else if (char === '>') depth = Math.max(0, depth - 1);
+    else if (depth === 0) stripped += char;
   }
   const decoded = stripped
-    .replace(/[<>]/g, '')
     .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (whole, name: string) => {
       if (name.startsWith('#')) {
         const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);

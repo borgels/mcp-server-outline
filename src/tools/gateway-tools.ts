@@ -122,8 +122,9 @@ const SINCE_MAX_PAGES = 10;
 /**
  * The documents updated from `since` to `until`, newest first, read page by page in Outline's own order (updatedAt,
  * newest first) until a document is older, Outline has no more, or the page limit is reached. A document updated after
- * `until` (while the pages were read) is skipped, so every row and the count fall in the period. complete is false
- * only when the page limit is reached first: then the count is a lower bound.
+ * `until` (while the pages were read) is skipped, so every row and the count fall in the period. A document seen
+ * twice (an update moved the pages while they were read) is counted once. complete is false when the page limit is
+ * reached first, or when the pages moved (a document may then have been missed).
  */
 async function updatedSince(
   outline: OutlineClient,
@@ -132,6 +133,8 @@ async function updatedSince(
   until: number,
 ): Promise<{ matched: unknown[]; complete: boolean }> {
   const matched: unknown[] = [];
+  const seen = new Set<string>();
+  let moved = false;
   for (let pageNo = 0; pageNo < SINCE_MAX_PAGES; pageNo += 1) {
     const offset = pageNo * SINCE_PAGE_SIZE;
     const answer = await outline.call('documents.list', { ...filter, limit: SINCE_PAGE_SIZE, offset });
@@ -139,13 +142,21 @@ async function updatedSince(
     for (const doc of docs) {
       const updatedAt = Date.parse(String((doc as { updatedAt?: unknown } | null)?.updatedAt));
       if (!Number.isFinite(updatedAt) || updatedAt > until) continue;
-      if (updatedAt < since) return { matched, complete: true };
+      if (updatedAt < since) return { matched, complete: !moved };
+      const id = (doc as { id?: unknown }).id;
+      if (typeof id === 'string') {
+        if (seen.has(id)) {
+          moved = true;
+          continue;
+        }
+        seen.add(id);
+      }
       matched.push(doc);
     }
     // The end: a short page, no next page, or Outline's total reached (Outline gives a nextPath on its last page too).
     const total = totalOf(answer);
     if (!hasNextPath(answer) || docs.length < SINCE_PAGE_SIZE || (total !== null && offset + docs.length >= total)) {
-      return { matched, complete: true };
+      return { matched, complete: !moved };
     }
   }
   return { matched, complete: false };

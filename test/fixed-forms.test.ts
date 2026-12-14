@@ -280,6 +280,20 @@ describe('list_documents in its fixed form', () => {
     for (const item of data.items) expect(Date.parse(item.updatedAt)).toBeLessThanOrEqual(Date.parse(data.period.to));
   });
 
+  it('updatedSince counts a document seen twice once, and is not complete when the pages moved', async () => {
+    // 101 documents; between the two requests one more is updated, so the second page starts one document earlier.
+    const all = Array.from({ length: 101 }, (_, i) => doc(i, new Date(Date.parse('2026-12-14T12:00:00.000Z') - i * 60_000).toISOString()));
+    const fetchImpl = outline((method, body) => {
+      if (method !== 'documents.list') return COLLECTIONS;
+      const offset = Number(body.offset);
+      const list = offset === 0 ? all : [doc(500, '2026-12-14T12:30:00.000Z'), ...all];
+      return { data: list.slice(offset, offset + 100), pagination: { nextPath: '/api/documents.list?offset=next' } };
+    });
+    const result = await gateway(fetchImpl).callTool('list_documents', { updatedSince: '2026-12-01' });
+    fits('list_documents', result);
+    expect(result.structuredContent).toMatchObject({ total: 101, complete: false, hasMore: true });
+  });
+
   it('accepts a real leap day', async () => {
     const fetchImpl = outline(method => (method === 'documents.list' ? { data: [], pagination: {} } : COLLECTIONS));
     const result = await gateway(fetchImpl).callTool('list_documents', { updatedSince: '2028-02-29' });
@@ -311,7 +325,10 @@ describe('list_documents in its fixed form', () => {
 describe('plain context', () => {
   it('removes tags, decodes entities after that, and collapses white space', () => {
     expect(plainContext('<b>Rejse</b>politik:\n  &lt;b&gt; &#229; &#xE6; &nbsp;x')).toBe('Rejsepolitik: <b> å æ x');
-    expect(plainContext('a <scr<b>ipt>x</b> b <<i>c')).toBe('a x b c');
+    expect(plainContext('a <scr<b>ipt>x</b> b <<i>c')).toBe('a x b');
+    // Linear: deep nesting and a long text are read once, and only up to the limit.
+    expect(plainContext('<'.repeat(50_000) + 'x' + '>'.repeat(50_000))).toBe('');
+    expect(plainContext('ab'.repeat(20_000))!.length).toBe(10_000);
     expect(plainContext(null)).toBeNull();
     expect(plainContext('&bogus; &#0;')).toBe('&bogus; &#0;');
   });
