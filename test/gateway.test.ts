@@ -269,7 +269,7 @@ describe('Outline gateway surface', () => {
       search_capabilities: ['query', 'limit'],
       check_connection: [],
       search_documents: ['query', 'collectionId', 'limit', 'offset'],
-      list_documents: ['collectionId', 'parentDocumentId', 'limit', 'offset'],
+      list_documents: ['collectionId', 'parentDocumentId', 'updatedSince', 'limit', 'offset'],
       get_document: ['id'],
       list_collections: ['limit', 'offset'],
       get_collection: ['id', 'includeStructure'],

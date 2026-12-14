@@ -11,16 +11,22 @@ import { archiveDocument, deleteDraft } from '../outline/deletes.js';
 import type { OutlineClient } from '../outline/client.js';
 import {
   collection,
+  collectionNamesOf,
   comment,
   connection,
   dataOf,
+  documentRow,
   documentSummary,
   documentWithText,
+  hasNextPath,
+  itemsOf,
   page,
   revision,
-  searchHit,
+  searchRow,
   structure,
+  totalOf,
 } from '../outline/gateway-data.js';
+import { listDocumentsOutputShape, searchDocumentsOutputShape } from '../outline/fixed-forms.js';
 import { currentOfferedTools } from '../outline/scope.js';
 import { json, run } from './outline.js';
 
@@ -39,8 +45,9 @@ import { json, run } from './outline.js';
 export const GATEWAY_UPSTREAM: Readonly<Record<string, readonly string[]>> = {
   search_capabilities: [],
   check_connection: ['auth.info'],
-  search_documents: ['documents.search'],
-  list_documents: ['documents.list'],
+  // collections.list gives the collection names of the documents in the answer.
+  search_documents: ['documents.search', 'collections.list'],
+  list_documents: ['documents.list', 'collections.list'],
   get_document: ['documents.info'],
   list_collections: ['collections.list'],
   get_collection: ['collections.info', 'collections.documents'],
@@ -74,6 +81,110 @@ const pageShape = {
   limit: z.number().int().min(1).max(100).default(25),
   offset: z.number().int().min(0).max(100_000).default(0),
 };
+
+const SINCE_FORM = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2})))?$/;
+
+/**
+ * Whether updatedSince names a real day and time: no 31 February (Date.parse would roll it over into March), hours
+ * up to 23, minutes and seconds up to 59, and an offset of at most 14 hours.
+ */
+function isRealTime(value: string): boolean {
+  const parts = SINCE_FORM.exec(value);
+  if (!parts) return false;
+  const [year, month, day] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
+  const [hour, minute, second, offsetHour, offsetMinute] = [4, 5, 6, 7, 8].map(i => Number(parts[i] ?? 0));
+  if (hour! > 23 || minute! > 59 || second! > 59 || offsetHour! > 14 || offsetMinute! > 59) return false;
+  return Number.isFinite(Date.parse(value.length === 10 ? `${value}T00:00:00Z` : value));
+}
+
+/**
+ * updatedSince: a date (YYYY-MM-DD, from 00:00 UTC that day) or an ISO 8601 time with an offset
+ * (2026-12-14T00:00:00+01:00).
+ */
+const sinceSchema = z
+  .string()
+  .trim()
+  .regex(SINCE_FORM)
+  .refine(isRealTime, 'Not a valid date or time.')
+  .describe('Only documents updated since this date (YYYY-MM-DD, UTC) or time (ISO 8601 with offset).');
+
+/** updatedSince as an ISO 8601 time in UTC. */
+function sinceTime(value: string): string {
+  return new Date(value.length === 10 ? `${value}T00:00:00Z` : value).toISOString();
+}
+
+/** Pages of 100, at most this many, when counting the documents updated since a time: up to 1,000 documents. */
+const SINCE_PAGE_SIZE = 100;
+const SINCE_MAX_PAGES = 10;
+
+/**
+ * The documents updated from `since` to `until`, newest first, read page by page in Outline's own order (updatedAt,
+ * newest first) until a document is older, Outline has no more, or the page limit is reached. A document updated after
+ * `until` (while the pages were read) is skipped, so every row and the count fall in the period. A document seen
+ * twice (an update moved the pages while they were read) is counted once. complete is false when the page limit is
+ * reached first, or when the pages moved (a document may then have been missed).
+ */
+async function updatedSince(
+  outline: OutlineClient,
+  filter: Record<string, unknown>,
+  since: number,
+  until: number,
+): Promise<{ matched: unknown[]; complete: boolean }> {
+  const matched: unknown[] = [];
+  const seen = new Set<string>();
+  let moved = false;
+  for (let pageNo = 0; pageNo < SINCE_MAX_PAGES; pageNo += 1) {
+    const offset = pageNo * SINCE_PAGE_SIZE;
+    const answer = await outline.call('documents.list', { ...filter, limit: SINCE_PAGE_SIZE, offset });
+    const docs = itemsOf(answer);
+    for (const doc of docs) {
+      const updatedAt = Date.parse(String((doc as { updatedAt?: unknown } | null)?.updatedAt));
+      if (!Number.isFinite(updatedAt) || updatedAt > until) continue;
+      if (updatedAt < since) return { matched, complete: !moved };
+      const id = (doc as { id?: unknown }).id;
+      if (typeof id === 'string') {
+        if (seen.has(id)) {
+          moved = true;
+          continue;
+        }
+        seen.add(id);
+      }
+      matched.push(doc);
+    }
+    // The end: a short page, no next page, or Outline's total reached (Outline gives a nextPath on its last page too).
+    const total = totalOf(answer);
+    if (!hasNextPath(answer) || docs.length < SINCE_PAGE_SIZE || (total !== null && offset + docs.length >= total)) {
+      return { matched, complete: !moved };
+    }
+  }
+  return { matched, complete: false };
+}
+
+/**
+ * The collection names for the documents in an answer, from one page of collections.list. A name that cannot be
+ * read is left out (collectionName null); the answer itself does not depend on it.
+ */
+async function collectionNames(outline: OutlineClient): Promise<Map<string, string>> {
+  try {
+    return collectionNamesOf(await outline.call('collections.list', { limit: 100, offset: 0 }));
+  } catch {
+    return new Map();
+  }
+}
+
+/**
+ * The page fields of a fixed-form answer. hasMore: from Outline's total when it gives one, otherwise from its next
+ * page. complete: the total is known, or there is nothing after this page.
+ */
+function pageOf(answer: unknown, offset: number, limit: number, count: number) {
+  const outlineTotal = totalOf(answer);
+  const hasMore = outlineTotal !== null ? offset + count < outlineTotal : hasNextPath(answer) && count >= limit;
+  // Without Outline's total, the count is known only from a last page that is not empty (or the first page).
+  const total = outlineTotal ?? (hasMore || (count === 0 && offset > 0) ? null : offset + count);
+  return { offset, limit, hasMore, total, complete: total !== null };
+}
 
 export function registerOutlineGatewayTools(server: McpServer, client: OutlineClient): void {
   const view = (tool: string) => restricted(client, tool);
@@ -113,17 +224,27 @@ export function registerOutlineGatewayTools(server: McpServer, client: OutlineCl
     {
       title: 'Search Outline documents',
       inputSchema: { query: z.string().trim().min(1).max(1000), collectionId: idSchema.optional(), ...pageShape },
+      outputSchema: searchDocumentsOutputShape,
       annotations: READ_TOOL_ANNOTATIONS,
     },
     async input =>
       audited('search_documents', input, async () => {
-        const answer = await view('search_documents').call('documents.search', {
+        const outline = view('search_documents');
+        const answer = await outline.call('documents.search', {
           query: input.query,
           ...(input.collectionId ? { collectionId: input.collectionId } : {}),
           limit: input.limit,
           offset: input.offset,
         });
-        return page(answer, input.offset, input.limit, searchHit);
+        const hits = itemsOf(answer);
+        const names = hits.length > 0 ? await collectionNames(outline) : new Map<string, string>();
+        const items = hits.map(hit => searchRow(hit, names));
+        return {
+          query: input.query,
+          collectionId: input.collectionId ?? null,
+          items,
+          ...pageOf(answer, input.offset, input.limit, items.length),
+        };
       }),
   );
 
@@ -131,20 +252,47 @@ export function registerOutlineGatewayTools(server: McpServer, client: OutlineCl
     'outline_list_documents',
     {
       title: 'List Outline documents',
-      inputSchema: { collectionId: idSchema.optional(), parentDocumentId: idSchema.optional(), ...pageShape },
+      inputSchema: {
+        collectionId: idSchema.optional(),
+        parentDocumentId: idSchema.optional(),
+        updatedSince: sinceSchema.optional(),
+        ...pageShape,
+      },
+      outputSchema: listDocumentsOutputShape,
       annotations: READ_TOOL_ANNOTATIONS,
     },
     async input =>
       audited('list_documents', input, async () => {
-        const answer = await view('list_documents').call('documents.list', {
+        const outline = view('list_documents');
+        const filter = {
           ...(input.collectionId ? { collectionId: input.collectionId } : {}),
           ...(input.parentDocumentId ? { parentDocumentId: input.parentDocumentId } : {}),
           sort: 'updatedAt',
           direction: 'DESC',
-          limit: input.limit,
+        };
+        const scope = { collectionId: input.collectionId ?? null, parentDocumentId: input.parentDocumentId ?? null };
+        if (input.updatedSince === undefined) {
+          const answer = await outline.call('documents.list', { ...filter, limit: input.limit, offset: input.offset });
+          const docs = itemsOf(answer);
+          const names = docs.length > 0 ? await collectionNames(outline) : new Map<string, string>();
+          const items = docs.map(doc => documentRow(doc, names));
+          return { ...scope, period: null, items, ...pageOf(answer, input.offset, input.limit, items.length) };
+        }
+        const from = sinceTime(input.updatedSince);
+        const to = new Date().toISOString();
+        const { matched, complete } = await updatedSince(outline, filter, Date.parse(from), Date.parse(to));
+        const shown = matched.slice(input.offset, input.offset + input.limit);
+        const names = shown.length > 0 ? await collectionNames(outline) : new Map<string, string>();
+        return {
+          ...scope,
+          period: { from, to },
+          items: shown.map(doc => documentRow(doc, names)),
           offset: input.offset,
-        });
-        return page(answer, input.offset, input.limit, documentSummary);
+          limit: input.limit,
+          hasMore: matched.length > input.offset + input.limit || !complete,
+          total: matched.length,
+          complete,
+        };
       }),
   );
 

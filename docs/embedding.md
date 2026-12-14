@@ -62,6 +62,14 @@ The module exports:
   `GatewayToolCatalogEntry`, `GatewayUpstreamOperation`, `GatewayToolResult`,
   `GatewayCallContext` and the JSON types such as `GatewayJsonObject`).
 
+`search_documents` and `list_documents` have a fixed answer form: their catalog
+entry has `outputSchema` (JSON Schema, object root), and a successful answer's
+`structuredContent` is in that form, every field present, `null` where Outline
+gave no value. `total` counts the whole result, `complete` says whether it
+covers all of it, and `hasMore` whether there are rows after this page. An
+answer that does not fit is passed on as text only, behind a note, with
+`isError: true` and no `structuredContent`.
+
 Outline's API is RPC over HTTP: every request is a `POST` to
 `/api/<resource>.<method>`, reads included.
 
@@ -69,8 +77,8 @@ Outline's API is RPC over HTTP: every request is a `POST` to
 |---|---|---|---|---|
 | `search_capabilities` | read | on | `query?`, `limit?` | none |
 | `check_connection` | read | on | none | `POST /api/auth.info` |
-| `search_documents` | read | on | `query`, `collectionId?`, `limit?`, `offset?` | `POST /api/documents.search` |
-| `list_documents` | read | on | `collectionId?`, `parentDocumentId?`, `limit?`, `offset?` | `POST /api/documents.list` |
+| `search_documents` | read | on | `query`, `collectionId?`, `limit?`, `offset?` | `POST /api/documents.search`, `POST /api/collections.list` |
+| `list_documents` | read | on | `collectionId?`, `parentDocumentId?`, `updatedSince?`, `limit?`, `offset?` | `POST /api/documents.list`, `POST /api/collections.list` |
 | `get_document` | read | on | `id` | `POST /api/documents.info` |
 | `list_collections` | read | on | `limit?`, `offset?` | `POST /api/collections.list` |
 | `get_collection` | read | on | `id`, `includeStructure?` | `POST /api/collections.info`, `POST /api/collections.documents` |

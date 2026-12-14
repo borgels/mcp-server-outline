@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.7.0 (2026-12-14)
+
+- Gateway: `search_documents` and `list_documents` have a fixed answer form
+  (`outputSchema` in the tool catalog and the tool definitions), so a host can
+  check each answer and show it as a card. Every field is always present, `null`
+  where Outline gave no value. Each row has the collection name (one
+  `collections.list` call; `null` when it cannot be read), the last update and
+  who made it. `total` is the number of rows in the whole result (Outline's
+  `pagination.total`, or counted), `complete` says whether it covers all of it,
+  and `hasMore` whether there are rows after this page.
+- Gateway: the search context is plain text; Outline's highlight markup is removed.
+- Gateway: `list_documents` takes `updatedSince` (a date, `YYYY-MM-DD` from
+  00:00 UTC, or an ISO 8601 time with offset) and then lists and counts only the
+  documents updated since then, reading up to 1,000 documents in Outline's own
+  order; beyond that `complete` is false. The answer gives the `period`, and a
+  document updated after its end is left out. An impossible date such as
+  2026-02-31 is refused.
+- Gateway: an answer that does not fit its form is passed on as text only, behind
+  a note that the call succeeded, without `structuredContent`.
+
 ## 0.6.1 (2026-11-30)
 
 - CI and publish workflows check out the code with `persist-credentials: false`,

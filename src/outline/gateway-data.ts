@@ -150,15 +150,6 @@ export function revision(value: unknown): Json {
   ]);
 }
 
-/** One search hit: the context snippet and the document without its text. */
-export function searchHit(value: unknown): Json {
-  const hit = object(value) ?? {};
-  return pick([
-    ['context', text(hit.context)],
-    ['document', documentSummary(hit.document)],
-  ]);
-}
-
 /** A page of a list: the items, where it started, its size, and whether Outline has more. */
 export function page(answer: unknown, offset: number, limit: number, item: (value: unknown) => Json) {
   const items = list(dataOf(answer)).map(item);
@@ -184,4 +175,107 @@ export function connection(answer: unknown): Json {
       ['name', text(team.name)],
     ]),
   };
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})$/;
+
+/** An Outline time when it is an ISO 8601 time with an offset (Outline gives UTC with Z), otherwise null. */
+function isoTime(value: unknown): string | null {
+  return typeof value === 'string' && ISO_TIME.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
+}
+
+function textOrNull(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+/** A user in the fixed form: id and name (null where Outline gave none), or null without a user. */
+function personOrNull(value: unknown): { id: string | null; name: string | null } | null {
+  const user = object(value);
+  return user ? { id: textOrNull(user.id), name: textOrNull(user.name) } : null;
+}
+
+/** Outline's snippets are a few hundred characters; anything after this many is not read. */
+const MAX_CONTEXT = 10_000;
+
+const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+
+/**
+ * Outline's search context as plain text: it marks the hit with HTML (<b>…</b>). Tags are removed, the common
+ * entities decoded and white space collapsed. Decoding comes after the tags are gone, so a decoded "<" stays text.
+ */
+export function plainContext(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  // One pass over at most MAX_CONTEXT characters: everything inside angle brackets (nested ones too) is left out, and
+  // so is a stray ">". Only decoded entities give text angle brackets.
+  let stripped = '';
+  let depth = 0;
+  for (const char of value.slice(0, MAX_CONTEXT)) {
+    if (char === '<') depth += 1;
+    else if (char === '>') depth = Math.max(0, depth - 1);
+    else if (depth === 0) stripped += char;
+  }
+  const decoded = stripped
+    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (whole, name: string) => {
+      if (name.startsWith('#')) {
+        const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);
+        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+      }
+      return ENTITIES[name.toLowerCase()] ?? whole;
+    })
+    .replace(/\s+/g, ' ')
+    .trim();
+  return decoded;
+}
+
+/** A document in the fixed form of the search and list answers: every field present, null where Outline gave none. */
+export function documentRow(value: unknown, collectionNames: ReadonlyMap<string, string>) {
+  const doc = object(value) ?? {};
+  const collectionId = textOrNull(doc.collectionId);
+  return {
+    id: textOrNull(doc.id),
+    urlId: textOrNull(doc.urlId),
+    title: textOrNull(doc.title),
+    url: textOrNull(doc.url),
+    collectionId,
+    collectionName: collectionId === null ? null : (collectionNames.get(collectionId) ?? null),
+    parentDocumentId: textOrNull(doc.parentDocumentId),
+    createdAt: isoTime(doc.createdAt),
+    updatedAt: isoTime(doc.updatedAt),
+    publishedAt: isoTime(doc.publishedAt),
+    archivedAt: isoTime(doc.archivedAt),
+    createdBy: personOrNull(doc.createdBy),
+    updatedBy: personOrNull(doc.updatedBy),
+  };
+}
+
+/** One search hit in the fixed form: the context as plain text and the document. */
+export function searchRow(value: unknown, collectionNames: ReadonlyMap<string, string>) {
+  const hit = object(value) ?? {};
+  return { context: plainContext(hit.context), document: documentRow(hit.document, collectionNames) };
+}
+
+/** The items of an Outline list answer, as they came. */
+export function itemsOf(answer: unknown): unknown[] {
+  return list(dataOf(answer));
+}
+
+/** Whether Outline says there is a further page (a nextPath). */
+export function hasNextPath(answer: unknown): boolean {
+  return typeof object(object(answer)?.pagination)?.nextPath === 'string';
+}
+
+/** The total Outline gives for the whole query (pagination.total, in newer Outline versions), otherwise null. */
+export function totalOf(answer: unknown): number | null {
+  const total = object(object(answer)?.pagination)?.total;
+  return typeof total === 'number' && Number.isSafeInteger(total) && total >= 0 ? total : null;
+}
+
+/** The collection names by id from a collections.list answer. */
+export function collectionNamesOf(answer: unknown): Map<string, string> {
+  const names = new Map<string, string>();
+  for (const entry of itemsOf(answer)) {
+    const col = object(entry);
+    if (typeof col?.id === 'string' && typeof col.name === 'string') names.set(col.id, col.name);
+  }
+  return names;
 }
