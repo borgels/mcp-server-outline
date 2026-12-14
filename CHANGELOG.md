@@ -14,7 +14,9 @@
 - Gateway: `list_documents` takes `updatedSince` (a date, `YYYY-MM-DD` from
   00:00 UTC, or an ISO 8601 time with offset) and then lists and counts only the
   documents updated since then, reading up to 1,000 documents in Outline's own
-  order; beyond that `complete` is false. The answer gives the `period`.
+  order; beyond that `complete` is false. The answer gives the `period`, and a
+  document updated after its end is left out. An impossible date such as
+  2026-02-31 is refused.
 - Gateway: an answer that does not fit its form is passed on as text only, behind
   a note that the call succeeded, without `structuredContent`.
 

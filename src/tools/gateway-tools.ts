@@ -82,6 +82,23 @@ const pageShape = {
   offset: z.number().int().min(0).max(100_000).default(0),
 };
 
+const SINCE_FORM = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2})))?$/;
+
+/**
+ * Whether updatedSince names a real day and time: no 31 February (Date.parse would roll it over into March), hours
+ * up to 23, minutes and seconds up to 59, and an offset of at most 14 hours.
+ */
+function isRealTime(value: string): boolean {
+  const parts = SINCE_FORM.exec(value);
+  if (!parts) return false;
+  const [year, month, day] = [Number(parts[1]), Number(parts[2]), Number(parts[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return false;
+  const [hour, minute, second, offsetHour, offsetMinute] = [4, 5, 6, 7, 8].map(i => Number(parts[i] ?? 0));
+  if (hour! > 23 || minute! > 59 || second! > 59 || offsetHour! > 14 || offsetMinute! > 59) return false;
+  return Number.isFinite(Date.parse(value.length === 10 ? `${value}T00:00:00Z` : value));
+}
+
 /**
  * updatedSince: a date (YYYY-MM-DD, from 00:00 UTC that day) or an ISO 8601 time with an offset
  * (2026-12-14T00:00:00+01:00).
@@ -89,8 +106,8 @@ const pageShape = {
 const sinceSchema = z
   .string()
   .trim()
-  .regex(/^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2}))?$/)
-  .refine(value => Number.isFinite(Date.parse(value.length === 10 ? `${value}T00:00:00Z` : value)), 'Not a valid date or time.')
+  .regex(SINCE_FORM)
+  .refine(isRealTime, 'Not a valid date or time.')
   .describe('Only documents updated since this date (YYYY-MM-DD, UTC) or time (ISO 8601 with offset).');
 
 /** updatedSince as an ISO 8601 time in UTC. */
@@ -103,26 +120,33 @@ const SINCE_PAGE_SIZE = 100;
 const SINCE_MAX_PAGES = 10;
 
 /**
- * The documents updated since `since`, newest first, read page by page in Outline's own order (updatedAt, newest
- * first) until a document is older, Outline has no more, or the page limit is reached. complete is false only in the
- * last case: then the count is a lower bound.
+ * The documents updated from `since` to `until`, newest first, read page by page in Outline's own order (updatedAt,
+ * newest first) until a document is older, Outline has no more, or the page limit is reached. A document updated after
+ * `until` (while the pages were read) is skipped, so every row and the count fall in the period. complete is false
+ * only when the page limit is reached first: then the count is a lower bound.
  */
 async function updatedSince(
   outline: OutlineClient,
   filter: Record<string, unknown>,
   since: number,
+  until: number,
 ): Promise<{ matched: unknown[]; complete: boolean }> {
   const matched: unknown[] = [];
   for (let pageNo = 0; pageNo < SINCE_MAX_PAGES; pageNo += 1) {
-    const answer = await outline.call('documents.list', { ...filter, limit: SINCE_PAGE_SIZE, offset: pageNo * SINCE_PAGE_SIZE });
+    const offset = pageNo * SINCE_PAGE_SIZE;
+    const answer = await outline.call('documents.list', { ...filter, limit: SINCE_PAGE_SIZE, offset });
     const docs = itemsOf(answer);
     for (const doc of docs) {
       const updatedAt = Date.parse(String((doc as { updatedAt?: unknown } | null)?.updatedAt));
-      if (!Number.isFinite(updatedAt)) continue;
+      if (!Number.isFinite(updatedAt) || updatedAt > until) continue;
       if (updatedAt < since) return { matched, complete: true };
       matched.push(doc);
     }
-    if (!hasNextPath(answer) || docs.length < SINCE_PAGE_SIZE) return { matched, complete: true };
+    // The end: a short page, no next page, or Outline's total reached (Outline gives a nextPath on its last page too).
+    const total = totalOf(answer);
+    if (!hasNextPath(answer) || docs.length < SINCE_PAGE_SIZE || (total !== null && offset + docs.length >= total)) {
+      return { matched, complete: true };
+    }
   }
   return { matched, complete: false };
 }
@@ -245,7 +269,7 @@ export function registerOutlineGatewayTools(server: McpServer, client: OutlineCl
         }
         const from = sinceTime(input.updatedSince);
         const to = new Date().toISOString();
-        const { matched, complete } = await updatedSince(outline, filter, Date.parse(from));
+        const { matched, complete } = await updatedSince(outline, filter, Date.parse(from), Date.parse(to));
         const shown = matched.slice(input.offset, input.offset + input.limit);
         const names = shown.length > 0 ? await collectionNames(outline) : new Map<string, string>();
         return {

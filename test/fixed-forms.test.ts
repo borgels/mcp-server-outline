@@ -2,7 +2,7 @@
 // answer fits them as a host checks it (Ajv, strict), the totals and `complete` are right, and an answer that does not
 // fit goes on as text only. All data is invented.
 import { Ajv } from 'ajv';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOutlineGateway, outlineToolCatalog, type GatewayToolResult } from '../src/gateway.js';
 import { plainContext } from '../src/outline/gateway-data.js';
 import { inventedOutlineKey } from './invented-keys.js';
@@ -173,6 +173,15 @@ describe('search_documents in its fixed form', () => {
 });
 
 describe('list_documents in its fixed form', () => {
+  // The invented documents are from 14.12.2026; "now" is the day after, so none is after the period.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-15T00:00:00.000Z'));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('lists one page with Outline’s total, newest first as Outline sorts', async () => {
     const fetchImpl = outline(method =>
       method === 'documents.list'
@@ -241,9 +250,57 @@ describe('list_documents in its fixed form', () => {
     expect(calls(fetchImpl).filter(([method]) => method === 'documents.list')).toHaveLength(10);
   });
 
+  it('updatedSince is complete at exactly 1,000 documents when Outline’s total says so, also past the last row', async () => {
+    const answer = (method: string, body: Body) =>
+      method === 'documents.list'
+        ? {
+            data: Array.from({ length: 100 }, (_, i) => doc(Number(body.offset) + i, '2026-12-14T10:00:00.000Z')),
+            pagination: { nextPath: '/api/documents.list?offset=next', total: 1000 },
+          }
+        : COLLECTIONS;
+    const first = await gateway(outline(answer)).callTool('list_documents', { updatedSince: '2026-12-01' });
+    fits('list_documents', first);
+    expect(first.structuredContent).toMatchObject({ total: 1000, complete: true, hasMore: true });
+    const past = await gateway(outline(answer)).callTool('list_documents', { updatedSince: '2026-12-01', offset: 1000 });
+    fits('list_documents', past);
+    expect(past.structuredContent).toMatchObject({ total: 1000, complete: true, hasMore: false, items: [] });
+  });
+
+  it('updatedSince leaves out a document updated after the period it gives', async () => {
+    const fetchImpl = outline(method =>
+      method === 'documents.list'
+        ? { data: [doc(9, '2099-01-01T00:00:00.000Z'), doc(1, '2026-12-13T10:00:00.000Z'), doc(2, '2026-11-01T10:00:00.000Z')], pagination: {} }
+        : COLLECTIONS,
+    );
+    const result = await gateway(fetchImpl).callTool('list_documents', { updatedSince: '2026-12-01' });
+    fits('list_documents', result);
+    const data = result.structuredContent as { items: Array<{ id: string; updatedAt: string }>; total: number; period: { to: string } };
+    expect(data.total).toBe(1);
+    expect(data.items.map(item => item.id)).toEqual(['d1']);
+    for (const item of data.items) expect(Date.parse(item.updatedAt)).toBeLessThanOrEqual(Date.parse(data.period.to));
+  });
+
+  it('accepts a real leap day', async () => {
+    const fetchImpl = outline(method => (method === 'documents.list' ? { data: [], pagination: {} } : COLLECTIONS));
+    const result = await gateway(fetchImpl).callTool('list_documents', { updatedSince: '2028-02-29' });
+    fits('list_documents', result);
+    expect(result.structuredContent).toMatchObject({ total: 0, complete: true, period: { from: '2028-02-29T00:00:00.000Z' } });
+  });
+
   it('refuses an updatedSince that is not a date or a time with an offset, before calling Outline', async () => {
     const fetchImpl = outline(() => ({}));
-    for (const updatedSince of ['i går', '2026-13-40', '2026-12-14T10:00:00', '14.12.2026']) {
+    for (const updatedSince of [
+      'i går',
+      '2026-13-40',
+      '2026-02-31',
+      '2026-02-29',
+      '2026-04-31',
+      '2026-12-14T24:00:00Z',
+      '2026-12-14T10:60:00Z',
+      '2026-12-14T10:00:00+15:00',
+      '2026-12-14T10:00:00',
+      '14.12.2026',
+    ]) {
       const result = await gateway(fetchImpl).callTool('list_documents', { updatedSince });
       expect(result.isError, updatedSince).toBe(true);
     }
