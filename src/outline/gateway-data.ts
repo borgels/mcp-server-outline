@@ -202,8 +202,14 @@ const ENTITIES: Readonly<Record<string, string>> = { amp: '&', lt: '<', gt: '>',
  */
 export function plainContext(value: unknown): string | null {
   if (typeof value !== 'string') return null;
-  const decoded = value
-    .replace(/<[^>]*>/g, '')
+  // Tags removed until none is left, then any stray angle bracket of the markup: only decoded entities give text ones.
+  let stripped = value;
+  for (let previous = ''; previous !== stripped; ) {
+    previous = stripped;
+    stripped = stripped.replace(/<[^<>]*>/g, '');
+  }
+  const decoded = stripped
+    .replace(/[<>]/g, '')
     .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+);/gi, (whole, name: string) => {
       if (name.startsWith('#')) {
         const code = name[1] === 'x' || name[1] === 'X' ? Number.parseInt(name.slice(2), 16) : Number.parseInt(name.slice(1), 10);

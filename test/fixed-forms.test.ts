@@ -254,6 +254,7 @@ describe('list_documents in its fixed form', () => {
 describe('plain context', () => {
   it('removes tags, decodes entities after that, and collapses white space', () => {
     expect(plainContext('<b>Rejse</b>politik:\n  &lt;b&gt; &#229; &#xE6; &nbsp;x')).toBe('Rejsepolitik: <b> å æ x');
+    expect(plainContext('a <scr<b>ipt>x</b> b <<i>c')).toBe('a x b c');
     expect(plainContext(null)).toBeNull();
     expect(plainContext('&bogus; &#0;')).toBe('&bogus; &#0;');
   });
