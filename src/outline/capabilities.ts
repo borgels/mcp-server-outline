@@ -240,12 +240,13 @@ export const GATEWAY_CAPABILITIES: OutlineCapability[] = [
   {
     id: 'outline_list_documents',
     title: 'List Outline documents',
-    description: 'List published documents, newest first, optionally in one collection or under one parent document.',
+    description:
+      'List published documents, most recently updated first, optionally in one collection or under one parent document, or only those updated since a date.',
     risk: 'read',
-    examples: [{}, { collectionId: 'collection-id' }, { parentDocumentId: 'document-id' }],
-    identifierFormats: ['collectionId or parentDocumentId (optional)'],
+    examples: [{}, { collectionId: 'collection-id' }, { parentDocumentId: 'document-id' }, { collectionId: 'collection-id', updatedSince: '2026-12-14' }],
+    identifierFormats: ['collectionId or parentDocumentId (optional)', 'updatedSince: YYYY-MM-DD (UTC) or ISO 8601 time with offset (optional)'],
     safetyNotes: [],
-    keywords: ['documents', 'dokumenter', 'liste', 'recent', 'sider'],
+    keywords: ['documents', 'dokumenter', 'liste', 'recent', 'sider', 'ændret', 'changed', 'denne uge'],
   },
   {
     id: 'outline_get_document',

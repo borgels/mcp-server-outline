@@ -80,6 +80,13 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, when the tool has one
+   * (search_documents and list_documents). A successful call then returns its data as `structuredContent` in this
+   * form; an answer that does not fit goes on as text only (see OUTPUT_NOT_IN_FORM_NOTE). The other tools return
+   * their data as `structuredContent` without a declared form.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -126,6 +133,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /** Every Outline request the tool may make. Empty for a tool that does not call Outline. */
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
@@ -194,14 +203,16 @@ const GATEWAY_TOOLS: ReadonlyArray<{
   {
     name: 'search_documents',
     title: 'Search Outline documents',
-    description: 'Full-text search in the documents the user can read, ranked by relevance, with a context snippet per hit. Optionally within one collection.',
+    description:
+      'Full-text search in the documents the user can read, ranked by relevance, with a plain-text context snippet, the collection, the last update and who made it per hit, and the number of hits in all. Optionally within one collection.',
     riskLevel: 'read',
     summary: 'Outline search results.',
   },
   {
     name: 'list_documents',
     title: 'List Outline documents',
-    description: 'List published documents, most recently updated first, optionally in one collection or under one parent document. Without their text.',
+    description:
+      'List published documents, most recently updated first, optionally in one collection or under one parent document, with the collection, the last update and who made it, and the number of documents in all. updatedSince lists and counts only the documents updated since a date or time, such as what changed in a collection this week. Without their text.',
     riskLevel: 'read',
     summary: 'Outline documents.',
   },
@@ -284,6 +295,8 @@ const GATEWAY_TOOLS: ReadonlyArray<{
 type RegisteredHandler = (input: Record<string, unknown>) => Promise<unknown>;
 interface RegisteredTool {
   inputSchema: z.ZodType;
+  /** Strict object built from the tool's outputSchema shape, when it has one. */
+  outputSchema?: z.ZodObject;
   handler: RegisteredHandler;
 }
 
@@ -294,8 +307,16 @@ interface RegisteredTool {
 function registeredTools(client: OutlineClient): Map<string, RegisteredTool> {
   const tools = new Map<string, RegisteredTool>();
   const server = {
-    registerTool(name: string, config: { inputSchema?: z.ZodRawShape }, handler: RegisteredHandler): void {
-      tools.set(name, { inputSchema: z.strictObject(config.inputSchema ?? {}), handler });
+    registerTool(
+      name: string,
+      config: { inputSchema?: z.ZodRawShape; outputSchema?: z.ZodRawShape },
+      handler: RegisteredHandler,
+    ): void {
+      tools.set(name, {
+        inputSchema: z.strictObject(config.inputSchema ?? {}),
+        ...(config.outputSchema ? { outputSchema: z.strictObject(config.outputSchema) } : {}),
+        handler,
+      });
     },
   };
   registerOutlineGatewayTools(server as never, client);
@@ -307,9 +328,9 @@ function registeredTools(client: OutlineClient): Map<string, RegisteredTool> {
  * is validated with. `format` is dropped: validators such as Ajv reject
  * unknown formats in strict mode, and zod checks the values when the call runs.
  */
-function toJsonSchema(schema: z.ZodType): GatewayJsonObject {
+function toJsonSchema(schema: z.ZodType, io: 'input' | 'output' = 'input'): GatewayJsonObject {
   const { $schema: _ignored, ...json } = z.toJSONSchema(schema, {
-    io: 'input',
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
       delete (ctx.jsonSchema as Record<string, unknown>).pattern;
@@ -351,6 +372,7 @@ function definition(tool: (typeof GATEWAY_TOOLS)[number]): GatewayToolDefinition
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(registered.inputSchema),
+    ...(registered.outputSchema ? { outputSchema: toJsonSchema(registered.outputSchema, 'output') } : {}),
   };
 }
 
@@ -514,7 +536,7 @@ function buildOutlineGateway(options: OutlineGatewayOptions, apiToken: string, r
       }
 
       const result = await tool.handler(parsed.data as Record<string, unknown>);
-      return normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Outline gateway result.');
+      return inForm(normalizeResult(result, redactor, SUMMARIES.get(name) ?? 'Outline gateway result.'), tool.outputSchema);
     } catch (error) {
       return errorResult(formatUnknownError(error), failureMetadata(error));
     }
@@ -622,6 +644,22 @@ function jsonResult(text: string, structuredContent: unknown): GatewayToolResult
     content: [{ type: 'text', text: `${text}\n\n${JSON.stringify(data)}` }],
     structuredContent: data,
   };
+}
+
+/** The note before an answer that did not fit the tool's declared form. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
+/**
+ * A successful result of a tool with a fixed form, checked against the form (after redaction, so on the data as it
+ * leaves). An answer that does not fit is never refused: it goes on as text only, without structuredContent, behind a
+ * note that the call succeeded, marked as an error for the protocol only, because a client that has the form refuses
+ * a successful answer without structuredContent.
+ */
+function inForm(result: GatewayToolResult, schema: z.ZodObject | undefined): GatewayToolResult {
+  if (!schema || result.isError || schema.safeParse(result.structuredContent).success) return result;
+  const { structuredContent: _dropped, ...rest } = result;
+  return { ...rest, isError: true, content: [{ type: 'text', text: OUTPUT_NOT_IN_FORM_NOTE }, ...result.content] };
 }
 
 function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult {
